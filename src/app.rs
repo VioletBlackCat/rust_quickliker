@@ -329,6 +329,33 @@ impl App {
     pub fn always_on_top(&self) -> bool {
         self.cfg.always_on_top
     }
+
+    /// 上次记住的窗口位置与大小（逻辑坐标）。
+    pub fn window_geometry(&self) -> (Option<[f32; 2]>, Option<[f32; 2]>) {
+        (self.cfg.window_pos, self.cfg.window_size)
+    }
+
+    /// 记住窗口位置/大小；只在真的变了的时候标脏，避免挪一下窗口就疯狂写盘。
+    pub fn remember_geometry(&mut self, pos: Option<[f32; 2]>, size: Option<[f32; 2]>) {
+        if let Some(new) = pos
+            && self
+                .cfg
+                .window_pos
+                .is_none_or(|old| (old[0] - new[0]).abs() > 0.5 || (old[1] - new[1]).abs() > 0.5)
+        {
+            self.cfg.window_pos = Some(new);
+            self.dirty = true;
+        }
+        if let Some(new) = size
+            && self
+                .cfg
+                .window_size
+                .is_none_or(|old| (old[0] - new[0]).abs() > 0.5 || (old[1] - new[1]).abs() > 0.5)
+        {
+            self.cfg.window_size = Some(new);
+            self.dirty = true;
+        }
+    }
 }
 
 impl Drop for App {

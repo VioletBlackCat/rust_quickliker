@@ -14,13 +14,44 @@ use clicker::shared::{Shared, UserEvent, WIN_CMD_HIDE, WIN_CMD_NONE, WIN_CMD_SHO
 use clicker::{app, tray, worker};
 
 use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition};
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::window::{Window, WindowId, WindowLevel};
 
 const LOGICAL_W: f64 = 360.0;
 const LOGICAL_H: f64 = 388.0;
+
+/// 单实例：抢一个命名互斥体，抢不到说明已经有一个在跑，
+/// 把那个实例的窗口叫到前台然后自己退出。
+fn already_running() -> bool {
+    unsafe {
+        let name = wide(r"Local\ClickerSingleInstance");
+        let handle = windows_sys::Win32::System::Threading::CreateMutexW(
+            std::ptr::null(),
+            0,
+            name.as_ptr(),
+        );
+        // 必须紧跟 CreateMutexW 读错误码，中间不能夹别的 Win32 调用
+        let already = std::io::Error::last_os_error().raw_os_error() == Some(183); // ERROR_ALREADY_EXISTS
+        if !already || handle.is_null() {
+            // 互斥体句柄故意不关闭：进程退出时由系统回收
+            return false;
+        }
+        let hwnd = windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(
+            std::ptr::null(),
+            wide("连点器").as_ptr(),
+        );
+        if !hwnd.is_null() {
+            windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
+                hwnd,
+                windows_sys::Win32::UI::WindowsAndMessaging::SW_RESTORE,
+            );
+            windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd);
+        }
+        true
+    }
+}
 
 struct Gui {
     shared: Arc<Shared>,
@@ -170,10 +201,15 @@ impl ApplicationHandler<UserEvent> for Gui {
         if self.window.is_some() {
             return;
         }
+        let (saved_pos, saved_size) = self.app.window_geometry();
         let attrs = Window::default_attributes()
             .with_title("连点器")
-            .with_inner_size(LogicalSize::new(LOGICAL_W, LOGICAL_H))
-            .with_resizable(false);
+            .with_resizable(true)
+            .with_min_inner_size(LogicalSize::new(320.0, 320.0))
+            .with_inner_size(match saved_size {
+                Some([w, h]) => LogicalSize::new(f64::from(w), f64::from(h)),
+                None => LogicalSize::new(LOGICAL_W, LOGICAL_H),
+            });
 
         let window = match event_loop.create_window(attrs) {
             Ok(window) => Arc::new(window),
@@ -183,6 +219,31 @@ impl ApplicationHandler<UserEvent> for Gui {
                 return;
             }
         };
+
+        // 恢复上次位置；没存过、或存的位置已经在屏幕外（拔了副屏），就居中
+        let (vl, vt, vw, vh) = clicker::win::input::virtual_desktop();
+        let usable = saved_pos.filter(|[x, y]| {
+            *x > (vl - 100) as f32
+                && *y > (vt - 100) as f32
+                && *x < (vl + vw) as f32
+                && *y < (vt + vh) as f32
+        });
+        match usable {
+            Some([x, y]) => {
+                window.set_outer_position(LogicalPosition::new(f64::from(x), f64::from(y)));
+            }
+            None => {
+                if let Some(monitor) = event_loop.primary_monitor() {
+                    let msize = monitor.size();
+                    let mpos = monitor.position();
+                    let wsize = window.outer_size();
+                    window.set_outer_position(PhysicalPosition::new(
+                        mpos.x + (msize.width as i32 - wsize.width as i32) / 2,
+                        mpos.y + (msize.height as i32 - wsize.height as i32) / 2,
+                    ));
+                }
+            }
+        }
 
         let size = window.inner_size();
         self.size = (size.width.max(1), size.height.max(1));
@@ -277,8 +338,17 @@ impl ApplicationHandler<UserEvent> for Gui {
                         NonZeroU32::new(size.height).unwrap(),
                     );
                 }
+                let scale = window.scale_factor();
+                let logical = size.to_logical::<f32>(scale);
+                self.app
+                    .remember_geometry(None, Some([logical.width, logical.height]));
                 self.needs_render = true;
                 window.request_redraw();
+            }
+            WindowEvent::Moved(pos) => {
+                let logical = pos.to_logical::<f32>(window.scale_factor());
+                self.app
+                    .remember_geometry(Some([logical.x, logical.y]), None);
             }
             _ => {}
         }
@@ -305,6 +375,11 @@ impl ApplicationHandler<UserEvent> for Gui {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // 单实例：已经有一个在跑就把它的窗口叫出来，自己直接退出（不抢热键）
+    if already_running() {
+        return Ok(());
+    }
+
     // 把系统定时器粒度提到 1ms：默认 15.6ms 的 sleep 会把连点节奏拖垮
     unsafe { windows_sys::Win32::Media::timeBeginPeriod(1) };
 

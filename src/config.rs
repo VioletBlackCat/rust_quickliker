@@ -50,6 +50,10 @@ pub struct Config {
     /// 全局热键的虚拟键码，默认 F6 / F7。
     pub hotkey_toggle: u32,
     pub hotkey_stop: u32,
+    /// 上次关闭时的窗口位置（逻辑坐标）。
+    pub window_pos: Option<[f32; 2]>,
+    /// 上次关闭时的窗口大小（逻辑点）。
+    pub window_size: Option<[f32; 2]>,
 }
 
 impl Default for Config {
@@ -64,6 +68,8 @@ impl Default for Config {
             stop_on_move_px: 50,
             hotkey_toggle: 0x75, // VK_F6
             hotkey_stop: 0x76,   // VK_F7
+            window_pos: None,
+            window_size: None,
         }
     }
 }
