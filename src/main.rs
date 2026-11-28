@@ -8,6 +8,7 @@ use std::sync::{Arc, OnceLock};
 
 use clicker::{app, config, shared, tray, worker};
 use eframe::egui;
+use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
 
 fn main() -> eframe::Result {
     // 把系统定时器粒度提到 1ms：默认 15.6ms 的 sleep 会把连点节奏拖垮
@@ -28,6 +29,15 @@ fn main() -> eframe::Result {
 
     let worker = worker::spawn(Arc::clone(&shared));
 
+    // 默认 OpenGL(glow)：wgpu/DX12 在这台机器上会加载 AMD DX 着色器编译器（77MB）、
+    // NVIDIA 的 OpenGL 驱动（47MB）、Vulkan、WARP……一个空窗口就要 300MB 工作集。
+    // 想要 DX12 就设环境变量 CLICKER_BACKEND=wgpu。
+    let renderer = if std::env::var("CLICKER_BACKEND").as_deref() == Ok("wgpu") {
+        eframe::Renderer::Wgpu
+    } else {
+        eframe::Renderer::Glow
+    };
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("连点器")
@@ -35,6 +45,7 @@ fn main() -> eframe::Result {
             .with_min_inner_size([340.0, 340.0])
             .with_resizable(false),
         centered: true,
+        renderer,
         ..Default::default()
     };
 
@@ -58,5 +69,25 @@ fn main() -> eframe::Result {
     }
     unsafe { windows_sys::Win32::Media::timeEndPeriod(1) };
 
+    // GUI 子系统没有控制台，图形初始化失败必须弹窗，否则用户只会看到"双击没反应"
+    if let Err(err) = &result {
+        let text = format!(
+            "图形初始化失败：{err}\n\n本程序默认用 OpenGL 渲染。\n试着设置环境变量 CLICKER_BACKEND=wgpu 后重新运行。"
+        );
+        unsafe {
+            MessageBoxW(
+                std::ptr::null_mut(),
+                wide(&text).as_ptr(),
+                wide("连点器 · 启动失败").as_ptr(),
+                MB_ICONERROR | MB_OK,
+            );
+        }
+    }
+
     result
+}
+
+/// UTF-16 字符串（含结尾 0）。
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(std::iter::once(0)).collect()
 }

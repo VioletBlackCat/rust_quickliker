@@ -5,7 +5,10 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
-eframe = "0.37"
+# 同时编入 glow(OpenGL) 与 wgpu(DX12) 两个后端，运行时用 CLICKER_BACKEND 选择；
+# 默认走 glow：wgpu 在这台机器上会加载 AMD 着色器编译器 + NVIDIA GL 驱动 + WARP，
+# 一个空窗口就要 300 MB 工作集。
+eframe = { version = "0.37", features = ["glow"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",
