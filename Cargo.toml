@@ -5,10 +5,14 @@ edition = "2024"
 rust-version = "1.95"
 
 [dependencies]
-# 同时编入 glow(OpenGL) 与 wgpu(DX12) 两个后端，运行时用 CLICKER_BACKEND 选择；
-# 默认走 glow：wgpu 在这台机器上会加载 AMD 着色器编译器 + NVIDIA GL 驱动 + WARP，
-# 一个空窗口就要 300 MB 工作集。
-eframe = { version = "0.37", features = ["glow"] }
+# 纯 CPU 渲染：egui 负责布局与三角化，dream-soft-render 光栅化，softbuffer 上屏。
+# 不碰任何 GPU，所以不需要 wgpu/glow/eframe —— 一个窗口的内存代价从 94MB 降到 20MB 级。
+egui = "0.37"
+egui-winit = "0.37"
+winit = "0.30"
+softbuffer = "0.4"
+dream-soft-render = { version = "2", features = ["egui"] }
+
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_Input_KeyboardAndMouse",

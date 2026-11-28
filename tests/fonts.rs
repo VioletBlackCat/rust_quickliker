@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, FontFamily};
+use clicker::egui::{self, FontFamily};
 
 fn glyphs_ok(path: &str) -> bool {
     let Ok(bytes) = std::fs::read(path) else {

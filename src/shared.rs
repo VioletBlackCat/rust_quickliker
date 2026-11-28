@@ -6,7 +6,20 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 
+use winit::event_loop::EventLoopProxy;
+
 use crate::win::input::Button;
+
+/// 托盘线程 → 界面线程的唤醒事件。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UserEvent {
+    Wake,
+}
+
+/// 界面线程要执行的窗口动作（托盘线程只写码，不碰窗口）。
+pub const WIN_CMD_NONE: u8 = 0;
+pub const WIN_CMD_SHOW: u8 = 1;
+pub const WIN_CMD_HIDE: u8 = 2;
 
 pub struct Shared {
     /// 是否正在连点。唯一真相，界面和托盘都改它。
@@ -31,8 +44,12 @@ pub struct Shared {
     /// 实际注册成功的热键虚拟键码，0 = 没注册上（界面按这个显示，而不是照抄配置）。
     pub hotkey_toggle_vk: AtomicU32,
     pub hotkey_stop_vk: AtomicU32,
+    /// 待执行的窗口动作，见 `WIN_CMD_*`。
+    pub win_cmd: AtomicU8,
     /// 最近一次注入失败的原因，界面负责取走并显示。
     error: Mutex<Option<String>>,
+    /// 唤醒界面线程用（winit 事件循环代理）。
+    wake: Mutex<Option<EventLoopProxy<UserEvent>>>,
 }
 
 impl Shared {
@@ -50,8 +67,33 @@ impl Shared {
             window_visible: AtomicBool::new(true),
             hotkey_toggle_vk: AtomicU32::new(0x75),
             hotkey_stop_vk: AtomicU32::new(0x76),
+            win_cmd: AtomicU8::new(WIN_CMD_NONE),
             error: Mutex::new(None),
+            wake: Mutex::new(None),
         }
+    }
+
+    /// 事件循环建好后把代理交给共享状态，其他线程就能叫醒界面。
+    pub fn set_waker(&self, proxy: EventLoopProxy<UserEvent>) {
+        *self.wake.lock().unwrap_or_else(|e| e.into_inner()) = Some(proxy);
+    }
+
+    /// 叫醒界面线程（重绘一次）。
+    pub fn request_wake(&self) {
+        if let Some(proxy) = self
+            .wake
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            let _ = proxy.send_event(UserEvent::Wake);
+        }
+    }
+
+    /// 请求窗口动作（托盘线程用，真正执行在界面线程）。
+    pub fn request_window(&self, cmd: u8) {
+        self.win_cmd.store(cmd, Ordering::Release);
+        self.request_wake();
     }
 
     pub fn button(&self) -> Button {

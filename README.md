@@ -2,7 +2,7 @@
 
 Windows 单文件鼠标连点器。egui 界面，常驻托盘，全局热键启停，配置自动保存。
 
-![界面](docs/ui.png)
+![界面](docs/ui-cpu.png)
 
 ## 用起来
 
@@ -45,31 +45,21 @@ hotkey_stop = 0x76     # F7
 
 ## 资源占用
 
-常驻内存约 **139 MB**（工作集），拆开看：
+常驻内存 **约 25 MB**（任务管理器口径的专用工作集），**空闲 CPU 0%，且完全不加载显卡驱动**。
 
-| 部分 | 大小 | 说明 |
-|---|---|---|
-| `atio6axx.dll` | 62 MB | 显卡的 OpenGL 驱动。**任何 GPU 加速的界面都躲不掉**，这是地板 |
-| 本程序自身 | ~40 MB | 窗口、字体图集、egui 状态、系统 DLL |
-| 微软雅黑 | 19 MB | 整个 `msyh.ttc` 被读进内存，为了中文不变方块 |
-| `clicker.exe` 映像 | 14 MB | 同时编了 glow 和 wgpu 两个后端 |
+界面用 egui 布局、[`dream-soft-render`](https://crates.io/crates/dream-soft-render) 在 CPU 上光栅化、`softbuffer` 上屏——没有 wgpu、没有 OpenGL，进程里连 `opengl32.dll` 都不会出现。
 
-默认走 **OpenGL（glow）**。改回 wgpu（DX12）内存会从 139 MB 涨到 **313 MB**、提交内存 515 MB —— 因为 wgpu 会连 AMD 的 DX 着色器编译器（`amdxc64.dll` 77 MB）、NVIDIA 的 GL 驱动（`nvoglv64.dll` 47 MB）、D3D12、Vulkan、WARP 软件渲染器一起加载，**空窗口也是这个数**：
+同一台机器上三代的实测对比（专用工作集，窗口空闲 6 秒）：
 
-```powershell
-$env:CLICKER_BACKEND='wgpu'   # 想看 DX12 的效果时用
-```
+| 版本 | 专用工作集 | 总工作集 | exe |
+|---|---|---|---|
+| v0.1.0（eframe + wgpu/DX12） | 200 MB | 312 MB | 14.1 MB |
+| v0.1.1（eframe + OpenGL） | 94–102 MB | 139 MB | 14.1 MB |
+| **本版（CPU 光栅化）** | **25 MB** | **40 MB** | **5.6 MB** |
 
-实测对照（同一台机器，窗口空闲 6 秒后）：
+为什么之前下不去：GPU 界面的地板是显卡驱动——wgpu 会额外加载 AMD 的 DX 着色器编译器（`amdxc64.dll` 77 MB）、NVIDIA 的 GL 驱动（`nvoglv64.dll` 47 MB）、D3D12、Vulkan、WARP；换成 OpenGL 也还要加载 62 MB 的 `atio6axx.dll`。绕开 GPU 这一整块就没有了。
 
-| 配置 | 工作集 | 私有提交 |
-|---|---|---|
-| 裸 eframe 窗口 + wgpu | 314 MB | 496 MB |
-| 裸 eframe 窗口 + glow | 107 MB | 98 MB |
-| 本程序 + glow | 139 MB | 127 MB |
-| 本程序 + wgpu | 313 MB | 516 MB |
-
-想要 10 MB 级别只有一条路：不用 GPU，改用 Win32 原生控件（GDI）重画界面 —— 那就没有 egui 了，属于另起一个项目。
+CPU 代价：连点运行时约占单核一半（11 ms 间隔下，自旋计时 + 每秒约 10 次界面重绘），停止后立刻回到 0%。
 
 ## 已知限制（不是 bug）
 
@@ -82,7 +72,7 @@ $env:CLICKER_BACKEND='wgpu'   # 想看 DX12 的效果时用
 ## 构建
 
 ```powershell
-cargo build --release     # → target/release/clicker.exe（约 14.1 MB）
+cargo build --release     # → target/release/clicker.exe（约 5.6 MB）
 cargo run                 # 开发模式（带控制台，方便看日志）
 cargo test                # 9 个测试：字体探针 / 配置 / ICO 解析 / 计时精度
 ```
@@ -109,8 +99,9 @@ cargo test --lib
 
 ```
 src/
-├─ main.rs          入口：定时器粒度、起线程、eframe、收尾
-├─ app.rs           egui 界面（eframe 0.37 的 logic() + ui() 两段式）
+├─ main.rs          入口：winit 事件循环、输入、上屏、窗口显隐、重绘调度
+├─ render.rs        egui 帧 → CPU 光栅化（纹理增量 / 三角化 / 剪裁矩形）
+├─ app.rs           egui 控件与状态（frame_hooks + body）
 ├─ worker.rs        连点线程：常驻循环、绝对时基、自旋收尾
 ├─ tray.rs          隐藏 message-only 窗口：托盘图标/菜单 + RegisterHotKey
 ├─ shared.rs        三线程共享的原子状态
@@ -118,12 +109,13 @@ src/
 └─ win/input.rs     SendInput 封装
 ```
 
-线程模型：界面、连点、托盘三条线程，只靠原子量通信，没有互斥锁——所以 F7 急停永远不会被界面线程卡住。
+渲染链路：`egui` 布局并三角化 → `dream-soft-render` 在内存里光栅化出 RGBA → `softbuffer` 贴到窗口。没有 GPU 上下文。
+
+线程模型：界面、连点、托盘三条线程，只靠原子量通信，没有互斥锁——所以 F7 急停永远不会被界面线程卡住。界面线程空闲时完全休眠（Windows 的 `WM_PAINT` 只触发"把已有像素再贴一次"，不重新布局）。
 
 ## 还没做的
 
 - 固定坐标模式（点固定位置、把鼠标腾出来）——留了接口，约 100 行
 - 界面里改热键（现在改 `config.toml`）
-- 把 wgpu 依赖彻底去掉（只留 glow，exe 可再小 ~4 MB）
+- 点最小化进托盘（现在只有点 ✕ 才收进托盘，最小化仍进任务栏）
 - 开机自启、多套配置
-#

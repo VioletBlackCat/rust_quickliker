@@ -1,13 +1,11 @@
 //! egui 界面。
 //!
-//! eframe 0.37 的 `App` 分两段：`logic()` 每帧先跑（可以做窗口动作、改状态），
-//! `ui()` 再画。窗口隐藏时只跑 `logic()`，所以"从托盘呼出"能立刻生效。
+//! 只负责画和状态同步，窗口与渲染由 `main.rs` 里的事件循环负责：
+//! 每帧先 `frame_hooks()`（CPS 采样、错误、存盘、退出判定），再 `body()` 画。
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
-
-use eframe::egui;
 
 use crate::config::{ButtonKind, Config};
 use crate::shared::{Shared, key_name};
@@ -22,9 +20,7 @@ pub struct App {
     cfg: Config,
     tray: Option<TrayNotifier>,
     exiting: bool,
-    min_latched: bool,
     last_running: bool,
-    last_topmost: bool,
     last_count: u64,
     last_sample: Instant,
     cps: f32,
@@ -35,20 +31,18 @@ pub struct App {
 
 impl App {
     pub fn new(
-        cc: &eframe::CreationContext<'_>,
+        ctx: &egui::Context,
         shared: Arc<Shared>,
         cfg: Config,
         tray: Option<TrayNotifier>,
     ) -> Self {
-        install_cjk_font(&cc.egui_ctx);
+        install_cjk_font(ctx);
         cfg.apply(&shared);
         Self {
             shared,
-            last_topmost: cfg.always_on_top,
             cfg,
             tray,
             exiting: false,
-            min_latched: false,
             last_running: false,
             last_count: 0,
             last_sample: Instant::now(),
@@ -88,13 +82,8 @@ impl App {
         }
     }
 
-    fn hide_to_tray(&mut self, ctx: &egui::Context) {
-        self.shared.window_visible.store(false, Ordering::Relaxed);
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-    }
-
-    fn body(&mut self, ui: &mut egui::Ui) {
+    /// 画正文。外层由事件循环套 `CentralPanel` + `ScrollArea`。
+    pub fn body(&mut self, ui: &mut egui::Ui) {
         let running = self.shared.running.load(Ordering::Relaxed);
         let count = self.shared.count.load(Ordering::Relaxed);
         // 显示"真正注册成功"的键，而不是配置里写的（可能被别的软件占用后退让过）
@@ -279,44 +268,13 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+impl App {
+    /// 每帧在画界面之前跑：状态同步、CPS 采样、参数落盘、退出判定。
+    pub fn frame_hooks(&mut self, ctx: &egui::Context) {
         // 托盘里点了"退出"
         if self.shared.quit.load(Ordering::Relaxed) && !self.exiting {
             self.exiting = true;
             self.cfg.save();
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        }
-
-        // 点关闭按钮 → 收进托盘（不退程序）
-        if ctx.input(|i| i.viewport().close_requested()) && !self.exiting {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.hide_to_tray(ctx);
-        }
-
-        // 点最小化 → 收进托盘
-        if !self.exiting {
-            match ctx.input(|i| i.viewport().minimized) {
-                Some(true)
-                    if !self.min_latched
-                        && self.shared.window_visible.load(Ordering::Relaxed) =>
-                {
-                    self.min_latched = true;
-                    self.hide_to_tray(ctx);
-                }
-                Some(false) => self.min_latched = false,
-                _ => {}
-            }
-        }
-
-        // 置顶跟随勾选
-        if self.cfg.always_on_top != self.last_topmost {
-            self.last_topmost = self.cfg.always_on_top;
-            ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(if self.cfg.always_on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            }));
         }
 
         // 运行状态变了 → 换托盘图标
@@ -363,12 +321,13 @@ impl eframe::App for App {
         }
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| self.body(ui));
-        });
+    /// 托盘里点了退出，事件循环该收摊了。
+    pub fn wants_exit(&self) -> bool {
+        self.exiting
+    }
+
+    pub fn always_on_top(&self) -> bool {
+        self.cfg.always_on_top
     }
 }
 
@@ -381,7 +340,7 @@ impl Drop for App {
 }
 
 /// 中文字体：优先微软雅黑（ttc 也能解析），没有就退黑体。
-fn install_cjk_font(ctx: &egui::Context) {
+pub fn install_cjk_font(ctx: &egui::Context) {
     const CANDIDATES: [&str; 3] = [
         r"C:\Windows\Fonts\msyh.ttc",
         r"C:\Windows\Fonts\simhei.ttf",

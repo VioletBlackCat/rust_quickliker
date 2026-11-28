@@ -10,7 +10,6 @@ use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::Duration;
 
-use eframe::egui;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::RegisterHotKey;
@@ -47,7 +46,6 @@ const ICON_STOP: &[u8] = include_bytes!("../assets/tray-stop.ico");
 
 struct Ctx {
     shared: Arc<Shared>,
-    egui: Arc<OnceLock<egui::Context>>,
     hwnd: AtomicIsize,
     icon_run: AtomicIsize,
     icon_stop: AtomicIsize,
@@ -89,12 +87,10 @@ impl TrayNotifier {
 
 pub fn spawn(
     shared: Arc<Shared>,
-    egui: Arc<OnceLock<egui::Context>>,
     hotkeys: (u32, u32),
 ) -> Option<(TrayHandle, TrayNotifier)> {
     let ctx = Arc::new(Ctx {
         shared,
-        egui,
         hwnd: AtomicIsize::new(0),
         icon_run: AtomicIsize::new(0),
         icon_stop: AtomicIsize::new(0),
@@ -286,27 +282,17 @@ extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM)
 }
 
 fn wake_ui(ctx: &Ctx) {
-    if let Some(egui) = ctx.egui.get() {
-        egui.request_repaint();
-    }
+    ctx.shared.request_wake();
 }
 
 fn show_window(ctx: &Ctx) {
     ctx.shared.window_visible.store(true, Ordering::Relaxed);
-    if let Some(egui) = ctx.egui.get() {
-        egui.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        egui.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        egui.send_viewport_cmd(egui::ViewportCommand::Focus);
-        egui.request_repaint();
-    }
+    ctx.shared.request_window(crate::shared::WIN_CMD_SHOW);
 }
 
 fn hide_window(ctx: &Ctx) {
     ctx.shared.window_visible.store(false, Ordering::Relaxed);
-    if let Some(egui) = ctx.egui.get() {
-        egui.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-        egui.request_repaint();
-    }
+    ctx.shared.request_window(crate::shared::WIN_CMD_HIDE);
 }
 
 fn toggle_window(ctx: &Ctx) {
