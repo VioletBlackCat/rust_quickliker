@@ -1,0 +1,10 @@
+# crates.io 直连/代理都不通（本机实测），走 rsproxy 稀疏索引镜像。
+# 该文件只影响本工程；想全局生效就把同样内容写进 %USERPROFILE%\.cargo\config.toml。
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[net]
+retry = 3
